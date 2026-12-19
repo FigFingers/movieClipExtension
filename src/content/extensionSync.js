@@ -4,7 +4,6 @@ import {
   storageSet,
   storageRemove,
   normalizePendingClips,
-  clearExtensionAuthState,
 } from './../shared/storage.js';
 
 // このモジュールは content script 専用。サイト API への fetch(同期・トークンリフレッシュ)は
@@ -70,11 +69,6 @@ export async function getOrCreateExtensionInstanceId() {
     return response.extensionInstanceId;
   }
   throw new Error(response?.message || 'Failed to obtain extensionInstanceId');
-}
-
-export async function getExtensionInstanceId() {
-  const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
-  return stored[STORAGE_KEYS.extensionInstanceId] ?? null;
 }
 
 export async function getExtensionConnectionState() {
@@ -203,17 +197,16 @@ export async function handleExtensionLinkWithAuthToken(message) {
 }
 
 export async function handleExtensionUnlinked(message) {
-  // 未連携時に unlink を受けても instanceId を新規発行しないよう、保存済みの値だけ読む。
-  const currentInstanceId = await getExtensionInstanceId();
-  if (!currentInstanceId || message?.extensionInstanceId !== currentInstanceId) {
-    console.warn('[extension-sync] ignored unlink for mismatched extensionInstanceId', {
-      expected: currentInstanceId,
-      received: message?.extensionInstanceId,
-    });
-    return { ok: false };
+  // 進行中のトークン交換・更新の結果も捨てられるよう、instanceId の照合と破棄は background が行う。
+  const result = await sendRuntimeMessage({
+    type: 'UNLINK_EXTENSION',
+    extensionInstanceId: message?.extensionInstanceId,
+  });
+  if (!result?.ok) {
+    console.warn('[extension-sync] unlink was not applied', { reason: result?.reason });
+    return result ?? { ok: false };
   }
 
-  await clearExtensionAuthState();
   console.log('[extension-sync] cleared auth state after unlink');
-  return { ok: true };
+  return result;
 }
