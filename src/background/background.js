@@ -5,7 +5,8 @@ import {
 import { openLoginTab, syncPendingQueue } from './sync.js';
 import { checkAndRefreshToken } from './tokenRefresh.js';
 
-import { registerLinkTokenExchange } from './linkTokenExchange.js';
+import { isSiteSender, registerLinkTokenExchange } from './linkTokenExchange.js';
+import { UNLINK_EXTENSION, unlinkExtension } from './unlink.js';
 
 const DEMO_BASE_URL = 'http://localhost:3000/';
 const WELCOME_VERSION_KEY = 'lastSeenWelcomeVersion';
@@ -301,3 +302,15 @@ async function handleSeekMessage(sec, sender) {
 
 // サイト画面から受けた linkToken を、background で拡張用トークンに交換する。
 registerLinkTokenExchange();
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== UNLINK_EXTENSION) return;
+
+  return respondToAsyncRequest(
+    isSiteSender(sender)
+      ? unlinkExtension(message)
+      : Promise.resolve({ ok: false, reason: 'forbidden' }),
+    sendResponse,
+    'unlink_failed'
+  );
+});

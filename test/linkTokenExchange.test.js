@@ -11,6 +11,7 @@ import {
   registerLinkTokenExchange,
   saveLinkedAuthToken,
 } from '../src/background/linkTokenExchange.js';
+import { getAuthGeneration } from '../src/background/unlink.js';
 import {
   PAGE_LINK_RESULT,
   RUNTIME_LINK_WITH_LINK_TOKEN,
@@ -329,6 +330,7 @@ test('保存処理を差し替えられる', async () => {
     extensionInstanceId: INSTANCE_ID,
     extensionAuthToken: AUTH_TOKEN,
     expiresAt: EXPIRES_AT,
+    authGeneration: getAuthGeneration(),
   }]);
   assert.deepEqual(result, { ok: false, reason: 'instance_mismatch' });
   assert.equal('extensionAuthToken' in store, false);

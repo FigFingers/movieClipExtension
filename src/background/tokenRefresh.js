@@ -7,6 +7,7 @@ import {
   clearExtensionAuthState,
 } from './../shared/storage.js';
 import { runExclusive } from './sync.js';
+import { getAuthGeneration } from './unlink.js';
 
 // トークンはサーバ発行の不透明トークン(JWT ではない)。期限はサーバが link/refresh 応答の
 // expiresAt で通知し、拡張は storage に保存した値だけを見て更新時期を判断する。
@@ -75,6 +76,7 @@ export function checkAndRefreshToken() {
 }
 
 async function performCheckAndRefreshToken() {
+  const authGeneration = getAuthGeneration();
   const stored = await storageGet([
     STORAGE_KEYS.extensionAuthToken,
     STORAGE_KEYS.extensionInstanceId,
@@ -137,6 +139,16 @@ async function performCheckAndRefreshToken() {
   }
 
   if (response.status === 200 && typeof data?.extensionAuthToken === 'string') {
+    // fetch 中に解除・再連携されていれば、旧トークンから更新した結果で上書きしない。
+    const current = await storageGet([STORAGE_KEYS.extensionAuthToken]);
+    if (
+      authGeneration !== getAuthGeneration()
+      || current[STORAGE_KEYS.extensionAuthToken] !== token
+    ) {
+      console.log('[extension-sync] discarding refreshed token; auth state changed during refresh');
+      return { ok: false, reason: 'superseded' };
+    }
+
     await storageSet({
       [STORAGE_KEYS.extensionAuthToken]: data.extensionAuthToken,
       [STORAGE_KEYS.extensionTokenExpiresAt]: data.expiresAt || null,

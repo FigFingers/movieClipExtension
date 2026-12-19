@@ -6,12 +6,15 @@ import {
   storageSet,
 } from './../shared/storage.js';
 import { runExclusive, syncPendingQueue } from './sync.js';
+import { getAuthGeneration } from './unlink.js';
 
 // 90 日の拡張用トークンは background だけが受け取り、画面と content script には linkToken だけを通す。
 export const LINK_WITH_LINK_TOKEN = 'LINK_WITH_LINK_TOKEN';
 
 const LINK_REQUEST_TIMEOUT_MS = 15 * 1000;
 const MAX_TOKEN_LENGTH = 4096;
+// instance_mismatch にするとサイトが自動で連携し直し、解除が取り消されるため理由を分ける。
+const UNLINKED_DURING_EXCHANGE = 'unlinked_during_exchange';
 const INSTANCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SITE_ORIGINS = new Set([
   SITE_ORIGIN,
@@ -57,11 +60,20 @@ export function getLinkFailureReason(status, body) {
 }
 
 // sync・リフレッシュと同じ排他の中で書く（exchangeLinkToken の saveAuthToken で差し替えられる）。
-export function saveLinkedAuthToken({ extensionInstanceId, extensionAuthToken, expiresAt }) {
+export function saveLinkedAuthToken({
+  extensionInstanceId,
+  extensionAuthToken,
+  expiresAt,
+  authGeneration,
+}) {
   return runExclusive(async () => {
     const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
     if (stored[STORAGE_KEYS.extensionInstanceId] !== extensionInstanceId) {
       return { ok: false, reason: 'instance_mismatch' };
+    }
+    // 照合と書き込みの間に解除が割り込まないよう、ここに await を挟まない。
+    if (authGeneration !== getAuthGeneration()) {
+      return { ok: false, reason: UNLINKED_DURING_EXCHANGE };
     }
 
     await storageSet({
@@ -98,6 +110,7 @@ export async function exchangeLinkToken(message, {
   saveAuthToken = saveLinkedAuthToken,
   afterLinked = () => syncPendingQueue(),
   timeoutMs = LINK_REQUEST_TIMEOUT_MS,
+  authGeneration = getAuthGeneration(),
 } = {}) {
   const linkToken = message?.linkToken;
   if (!isValidOpaqueToken(linkToken)) {
@@ -109,6 +122,9 @@ export async function exchangeLinkToken(message, {
   const extensionInstanceId = stored[STORAGE_KEYS.extensionInstanceId];
   if (!isValidInstanceId(extensionInstanceId) || message?.extensionInstanceId !== extensionInstanceId) {
     return { ok: false, reason: 'instance_mismatch' };
+  }
+  if (authGeneration !== getAuthGeneration()) {
+    return { ok: false, reason: UNLINKED_DURING_EXCHANGE };
   }
 
   let result;
@@ -133,6 +149,7 @@ export async function exchangeLinkToken(message, {
     extensionInstanceId,
     extensionAuthToken: result.body.extensionAuthToken,
     expiresAt: result.body.expiresAt,
+    authGeneration,
   });
   if (!saved?.ok) {
     return { ok: false, reason: saved?.reason || 'save_failed' };
@@ -146,7 +163,9 @@ export async function exchangeLinkToken(message, {
 // 並行すると古い応答が後から保存され、無効なトークンが残りうるため1件ずつ交換する。
 let exchangeTail = Promise.resolve();
 function exchangeInOrder(message, deps) {
-  const run = exchangeTail.then(() => exchangeLinkToken(message, deps));
+  // 順番待ちの間の解除も検出できるよう、番号は受け付けた時点で控える。
+  const authGeneration = getAuthGeneration();
+  const run = exchangeTail.then(() => exchangeLinkToken(message, { ...deps, authGeneration }));
   exchangeTail = run.catch(() => {});
   return run;
 }
