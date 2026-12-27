@@ -5,20 +5,21 @@ import {
   storageGet,
   normalizePendingClips,
 } from './../shared/storage.js';
+import {
+  isValidExtensionAuthToken,
+  isValidExtensionInstanceId,
+} from './../shared/authValidation.js';
 
 // このモジュールは content script 専用。サイト API への fetch(同期・トークンリフレッシュ)は
 // background(src/background/sync.js, tokenRefresh.js)が担う。content の fetch はページ
 // オリジンの CORS に従いサイト API に弾かれるため、ここに fetch を戻してはならない。
 
-export { STORAGE_KEYS };
-
-
-export { toExtensionClipPayload };
+export { STORAGE_KEYS, toExtensionClipPayload };
 
 export async function getOrCreateExtensionInstanceId() {
   const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
   const existingId = stored[STORAGE_KEYS.extensionInstanceId];
-  if (existingId) {
+  if (isValidExtensionInstanceId(existingId)) {
     return existingId;
   }
 
@@ -26,15 +27,10 @@ export async function getOrCreateExtensionInstanceId() {
   // 読んで別 UUID を作ると instanceId 不一致でトークンが拒否されるため、ここでは自前生成
   // せず background の直列化された生成器から取得する。
   const response = await sendRuntimeMessage({ type: 'GET_OR_CREATE_INSTANCE_ID' });
-  if (response?.ok && response.extensionInstanceId) {
+  if (response?.ok && isValidExtensionInstanceId(response.extensionInstanceId)) {
     return response.extensionInstanceId;
   }
   throw new Error(response?.message || 'Failed to obtain extensionInstanceId');
-}
-
-export async function getExtensionInstanceId() {
-  const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
-  return stored[STORAGE_KEYS.extensionInstanceId] ?? null;
 }
 
 export async function getExtensionConnectionState() {
@@ -45,7 +41,10 @@ export async function getExtensionConnectionState() {
     STORAGE_KEYS.lastSyncAt,
     STORAGE_KEYS.pendingClips,
   ]);
-  const extensionAuthToken = stored[STORAGE_KEYS.extensionAuthToken] || null;
+  const storedAuthToken = stored[STORAGE_KEYS.extensionAuthToken];
+  const extensionAuthToken = isValidExtensionAuthToken(storedAuthToken)
+    ? storedAuthToken
+    : null;
 
   return {
     extensionInstanceId,
@@ -57,10 +56,13 @@ export async function getExtensionConnectionState() {
 }
 
 export async function saveExtensionAuthToken(extensionInstanceId, extensionAuthToken, expiresAt) {
-  const response = await sendRuntimeMessage({
-    type: 'SAVE_EXTENSION_AUTH_TOKEN', extensionInstanceId, extensionAuthToken, expiresAt,
+  const result = await sendRuntimeMessage({
+    type: 'SAVE_EXTENSION_AUTH_TOKEN',
+    extensionInstanceId,
+    extensionAuthToken,
+    expiresAt,
   });
-  return response.ok === true;
+  return Boolean(result?.ok);
 }
 
 export async function enqueueClip(clip) {
@@ -113,6 +115,17 @@ export async function handleExtensionLinkWithAuthToken(message) {
   return { ok: saved };
 }
 
-export function handleExtensionUnlinked(message) {
-  return sendRuntimeMessage({ type: 'UNLINK_EXTENSION', extensionInstanceId: message?.extensionInstanceId });
+export async function handleExtensionUnlinked(message) {
+  // 進行中のトークン交換・更新の結果も捨てられるよう、instanceId の照合と破棄は background が行う。
+  const result = await sendRuntimeMessage({
+    type: 'UNLINK_EXTENSION',
+    extensionInstanceId: message?.extensionInstanceId,
+  });
+  if (!result?.ok) {
+    console.warn('[extension-sync] unlink was not applied', { reason: result?.reason });
+    return result ?? { ok: false };
+  }
+
+  console.log('[extension-sync] cleared auth state after unlink');
+  return result;
 }

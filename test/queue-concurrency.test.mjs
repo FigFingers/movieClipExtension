@@ -30,7 +30,7 @@ test('同期済み項目の削除と保存が重なっても新しいクリッ�
   const first = sampleClip();
   const later = sampleClip();
   const { stored, local } = setup(t, {
-    extensionInstanceId: 'test-instance', extensionAuthToken: 'old-token', pendingClips: [first],
+    extensionInstanceId: crypto.randomUUID(), extensionAuthToken: 'old-token', pendingClips: [first],
   });
   t.mock.method(console, 'log', () => {});
   t.mock.method(globalThis, 'fetch', async () => ({
@@ -48,4 +48,3 @@ test('同期済み項目の削除と保存が重なっても新しいクリッ�
   await saving;
   assert.deepEqual(stored.pendingClips.map((item) => item.clientItemId), [later.clientItemId]);
 });
-

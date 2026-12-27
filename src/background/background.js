@@ -1,11 +1,23 @@
-import { getOrCreateInstanceId } from './authState.js';
-import { handleStateMessage } from './stateMessages.js';
 import {
   fetchClipComments,
   postClipComment,
 } from './comments.js';
-import { openLoginTab, syncPendingQueue } from './sync.js';
+import { fetchClipList } from './clips.js';
+import { createPlaybackOwnershipManager } from './playbackOwnership.js';
+import { handleStateMessage } from './stateMessages.js';
+import {
+  PLAYBACK_CLEANUP_RETRY_DELAY_MINUTES,
+  runDetachedTask,
+  runPlaybackCleanupTask,
+} from './detachedTasks.js';
+import {
+  openLoginTab,
+  syncPendingQueue,
+} from './sync.js';
 import { checkAndRefreshToken } from './tokenRefresh.js';
+import { getOrCreateInstanceId } from './instanceId.js';
+
+import { registerLinkTokenExchange } from './linkTokenExchange.js';
 
 const DEMO_BASE_URL = 'http://localhost:3000/';
 const WELCOME_VERSION_KEY = 'lastSeenWelcomeVersion';
@@ -15,8 +27,14 @@ const DEMO_COOLDOWN_MS = 5 * 60 * 1000;
 
 const TOKEN_REFRESH_ALARM = 'extension-token-refresh';
 const SYNC_RETRY_ALARM = 'extension-sync-retry';
+const PLAYBACK_HANDOFF_ALARM_PREFIX = 'playback-handoff-cleanup:';
 const TOKEN_REFRESH_PERIOD_MINUTES = 6 * 60;
 const SYNC_RETRY_PERIOD_MINUTES = 15;
+
+const playbackOwnership = createPlaybackOwnershipManager({
+  sessionStorage: chrome.storage.session,
+  localStorage: chrome.storage.local,
+});
 
 function getMajor(v) {
   return parseInt(String(v).split('.')[0] || '0', 10);
@@ -33,12 +51,6 @@ function createTab(url) {
     });
   });
 }
-
-chrome.runtime.onMessage.addListener((message) => {
-  if (message.type === 'HISTORY_CHANGE') {
-    console.log('URLが変更されました:', message.data.url);
-  }
-});
 
 // クリップ同期は background で fetch する(content の fetch はページオリジンの CORS で
 // サイト API に弾かれるため)。ログインタブ起動も sync 側(openLoginTab)が直接行う。
@@ -69,11 +81,21 @@ function respondToAsyncRequest(promise, sendResponse, reason = 'request_failed')
   return true;
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const pending = handleStateMessage(message, sender);
+  if (pending) return respondToAsyncRequest(pending, sendResponse, 'state_failed');
+
   if (message?.type === 'FETCH_CLIP_COMMENTS') {
     return respondToAsyncRequest(fetchClipComments({
       clipId: message.clipId,
       cursor: message.cursor,
+      limit: message.limit,
+    }), sendResponse);
+  }
+
+  if (message?.type === 'FETCH_CLIP_LIST') {
+    return respondToAsyncRequest(fetchClipList({
+      title: message.title,
       limit: message.limit,
     }), sendResponse);
   }
@@ -87,38 +109,175 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message?.type === 'OPEN_LOGIN_TAB') {
     return respondToAsyncRequest(
-      openLoginTab({ force: true }),
+      openLoginTab(),
       sendResponse,
       'open_login_failed'
     );
   }
 });
 
-function scheduleAlarms() {
-  chrome.alarms.create(TOKEN_REFRESH_ALARM, { periodInMinutes: TOKEN_REFRESH_PERIOD_MINUTES });
-  chrome.alarms.create(SYNC_RETRY_ALARM, { periodInMinutes: SYNC_RETRY_PERIOD_MINUTES });
+async function scheduleAlarms() {
+  await Promise.all([
+    chrome.alarms.create(TOKEN_REFRESH_ALARM, {
+      periodInMinutes: TOKEN_REFRESH_PERIOD_MINUTES,
+    }),
+    chrome.alarms.create(SYNC_RETRY_ALARM, {
+      periodInMinutes: SYNC_RETRY_PERIOD_MINUTES,
+    }),
+  ]);
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name.startsWith(PLAYBACK_HANDOFF_ALARM_PREFIX)) {
+    void runPlaybackCleanupTask({
+      cleanup: () => playbackOwnership.cleanupExpired(),
+      alarmName: alarm.name,
+      scheduleAlarm: (name, options) => chrome.alarms.create(name, options),
+    });
+    return;
+  }
   if (alarm.name === TOKEN_REFRESH_ALARM) {
-    void checkAndRefreshToken();
+    void runDetachedTask(() => checkAndRefreshToken(), {
+      label: 'token refresh alarm',
+    });
     return;
   }
   if (alarm.name === SYNC_RETRY_ALARM) {
     // キューが空なら storage を1回読むだけで即終了するので低コスト。
-    void syncPendingQueue();
+    void runDetachedTask(() => syncPendingQueue(), {
+      label: 'sync retry alarm',
+    });
   }
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  scheduleAlarms();
+  void runDetachedTask(() => scheduleAlarms(), {
+    label: 'startup alarm scheduling',
+  });
+  void runDetachedTask(() => playbackOwnership.reset(), {
+    label: 'startup playback reset',
+  });
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'BEGIN_PLAYBACK_HANDOFF') {
+    const handoff = playbackOwnership.beginHandoff({
+      nonce: message.nonce,
+      sourceTabId: sender?.tab?.id,
+      context: message.context,
+      snapshot: message.snapshot,
+    }).then((result) => {
+      if (result?.ok) {
+        const alarmName = `${PLAYBACK_HANDOFF_ALARM_PREFIX}${message.nonce}`;
+        void runDetachedTask(
+          () => chrome.alarms.create(alarmName, { delayInMinutes: 0.5 }),
+          {
+            label: 'playback cleanup alarm scheduling',
+            onError: () => chrome.alarms.create(alarmName, {
+              delayInMinutes: PLAYBACK_CLEANUP_RETRY_DELAY_MINUTES,
+            }),
+          }
+        );
+      }
+      return result;
+    });
+    return respondToAsyncRequest(
+      handoff,
+      sendResponse,
+      'playback_handoff_failed'
+    );
+  }
+
+  if (message?.type === 'CLAIM_PLAYBACK_OWNERSHIP') {
+    return respondToAsyncRequest(
+      playbackOwnership.claim({
+        tabId: sender?.tab?.id,
+        openerTabId: sender?.tab?.openerTabId,
+        nonce: message.nonce,
+        route: message.route,
+      }),
+      sendResponse,
+      'playback_claim_failed'
+    );
+  }
+
+  if (message?.type === 'UPDATE_PLAYBACK_OWNERSHIP') {
+    return respondToAsyncRequest(
+      playbackOwnership.update({
+        tabId: sender?.tab?.id,
+        nonce: message.nonce,
+        context: message.context,
+        patch: message.patch,
+        route: message.route,
+      }),
+      sendResponse,
+      'playback_update_failed'
+    );
+  }
+
+  if (message?.type === 'PREPARE_PLAYBACK_NAVIGATION') {
+    return respondToAsyncRequest(
+      playbackOwnership.prepareNavigation({
+        tabId: sender?.tab?.id,
+        nonce: message.nonce,
+        nextUrl: message.nextUrl,
+      }),
+      sendResponse,
+      'playback_navigation_failed'
+    );
+  }
+
+  if (message?.type === 'RELEASE_PLAYBACK_OWNERSHIP') {
+    return respondToAsyncRequest(
+      playbackOwnership.release({
+        tabId: sender?.tab?.id,
+        nonce: message.nonce,
+      }),
+      sendResponse,
+      'playback_release_failed'
+    );
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void runDetachedTask(() => playbackOwnership.removeTab(tabId), {
+    label: 'playback tab removal',
+  });
+});
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (Number.isInteger(tab?.openerTabId)) {
+    void runDetachedTask(() => playbackOwnership.bindTarget({
+      tabId: tab.id,
+      openerTabId: tab.openerTabId,
+    }), {
+      label: 'playback target binding',
+    });
+  }
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) {
+    void runDetachedTask(
+      () => playbackOwnership.handleTabNavigation({
+        tabId,
+        url: changeInfo.url,
+      }),
+      { label: 'playback tab navigation' }
+    );
+  }
 });
 
 // SW が起きたタイミングで期限チェックと積み残しの再送を行う(どちらも未連携・空キュー
 // なら即終了)。refresh を先に済ませ、旧トークンでの sync 401 を避ける。
-checkAndRefreshToken().finally(() => {
-  void syncPendingQueue();
-});
+void runDetachedTask(async () => {
+  await runDetachedTask(() => checkAndRefreshToken(), {
+    label: 'service worker token refresh',
+  });
+  await runDetachedTask(() => syncPendingQueue(), {
+    label: 'service worker pending sync',
+  });
+}, { label: 'service worker initialization' });
 
 async function handleInstalledDemo(details) {
   try {
@@ -169,8 +328,12 @@ async function handleInstalledDemo(details) {
 }
 
 chrome.runtime.onInstalled.addListener((details) => {
-  scheduleAlarms();
-  void handleInstalledDemo(details);
+  void runDetachedTask(() => scheduleAlarms(), {
+    label: 'installed alarm scheduling',
+  });
+  void runDetachedTask(() => handleInstalledDemo(details), {
+    label: 'installed demo flow',
+  });
 });
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -181,12 +344,6 @@ chrome.runtime.onConnect.addListener((port) => {
       .then((extensionInstanceId) => port.postMessage({ ok: true, extensionInstanceId }))
       .catch((error) => port.postMessage({ ok: false, message: error?.message }));
   });
-});
-
-// content script はこのメッセージ経由で ID を取得し、自前生成せず background に一本化する。
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  const result = handleStateMessage(message, sender);
-  if (result) return respondToAsyncRequest(result, sendResponse, 'state_update_failed');
 });
 
 // Netflix プレイヤーへのシーク（content script から {type:"seek", sec} を受け取る）
@@ -250,3 +407,6 @@ async function handleSeekMessage(sec, sender) {
 
   return { ok: true };
 }
+
+// サイト画面から受けた linkToken を、background で拡張用トークンに交換する。
+registerLinkTokenExchange();

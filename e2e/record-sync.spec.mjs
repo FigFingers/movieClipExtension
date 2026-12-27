@@ -122,6 +122,10 @@ mockTest('link-and-sync', 'サイト連携: 未連携で保存したクリップ
   await save(page, '連携後に同期するクリップ');
   assert.equal((await f.pending()).length, 1);
   const linked = await f.link();
+  const exchanges = f.mock.store.state.requests.filter((request) =>
+    request.method === 'POST' && request.path === '/api/extension/link');
+  assert.equal(exchanges.length, 1);
+  assert.equal(exchanges[0].origin, `chrome-extension://${f.browser.extensionId}`);
   const clip = await waitFor('サイトにクリップ作成', () => f.mock.store.state.clips.find((c) => c.name === '連携後に同期するクリップ'));
   await waitFor('同期後のキュー消去', async () => (await f.pending()).length === 0);
   assert.equal(clip.userId, 1);

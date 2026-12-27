@@ -19,7 +19,7 @@ export async function requestJson(url, options = {}, { timeoutMs = API_REQUEST_T
         let data;
         try { data = await response.json(); }
         catch (error) {
-          if (controller.signal.aborted) throw error;
+          if (controller.signal.aborted || error?.name === 'AbortError') throw error;
           data = null;
         }
         return { response, data };
@@ -28,5 +28,15 @@ export async function requestJson(url, options = {}, { timeoutMs = API_REQUEST_T
     ]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+export async function fetchJsonWithTimeout(url, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS) {
+  try {
+    const result = await requestJson(url, options, { timeoutMs });
+    return { ok: true, ...result };
+  } catch (error) {
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    return { ok: false, error, timedOut };
   }
 }

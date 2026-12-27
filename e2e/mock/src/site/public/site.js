@@ -71,19 +71,17 @@ async function requestJson(url, init) {
 export async function linkExtensionToCurrentUserFromUserAction() {
   const extensionInstanceId = await getExtensionInstanceIdFromExtension();
   const { linkToken } = await requestJson('/api/extension/link-token', { method: 'POST' });
-  const result = await requestJson('/api/extension/link', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ extensionInstanceId, linkToken }),
-  });
+  // react--site #109 と同様に、長期トークンへの交換は拡張の background に任せる。
+  const requestId = createRequestId();
+  const response = waitForMessage(
+    (data) => data?.type === 'EXTENSION_LINK_RESULT' && data.requestId === requestId,
+    20_000,
+  );
   window.postMessage({
-    type: 'EXT_LINK_WITH_AUTH_TOKEN',
-    requestId: createRequestId(),
-    extensionInstanceId,
-    extensionAuthToken: result.extensionAuthToken,
-    expiresAt: result.expiresAt,
-    token: result.extensionAuthToken,
+    type: 'EXT_LINK_WITH_LINK_TOKEN', requestId, extensionInstanceId, linkToken,
   }, window.location.origin);
+  const result = await response;
+  if (!result.ok || !result.linked) throw new Error(result.reason || 'Extension link failed');
   return { ...result, extensionInstanceId };
 }
 
@@ -321,7 +319,7 @@ document.addEventListener('click', async (event) => {
     } else if (action === 'link') {
       button.disabled = true;
       await linkExtensionToCurrentUserFromUserAction();
-      toast('連携のトークンを拡張へ渡しました', 'ok');
+      toast('拡張機能と連携しました', 'ok');
       setTimeout(() => location.reload(), 800);
     } else if (action === 'unlink') {
       await unlinkExtensionFromCurrentUser(Number(button.dataset.linkedId), button.dataset.instanceId);

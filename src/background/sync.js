@@ -1,7 +1,4 @@
-import { runAuthExclusive as runExclusive } from './exclusive.js';
-import { removePendingClipIds } from './clipQueue.js';
 import { getApiEndpoint, getSiteUrl } from './../api.js';
-import { requestJson } from './request.js';
 import {
   STORAGE_KEYS,
   storageGet,
@@ -9,6 +6,14 @@ import {
   normalizePendingClips,
   clearExtensionAuthState,
 } from './../shared/storage.js';
+import {
+  isValidExtensionAuthToken,
+  isValidExtensionInstanceId,
+} from './../shared/authValidation.js';
+import { removePendingClipIds } from './clipQueue.js';
+import { runExclusive } from './authMutex.js';
+import { getOrCreateInstanceIdWhileExclusive } from './instanceId.js';
+import { fetchJsonWithTimeout } from './request.js';
 
 // 同期 fetch は background(service worker)で実行する。content script の fetch は
 // ページオリジン(netflix.com 等)の CORS に従いサイト API に 403 で弾かれるが、
@@ -18,6 +23,9 @@ import {
 const LOGIN_PROMPT_STORAGE_KEY = 'extensionLoginPromptLastOpenedAt';
 const LOGIN_PROMPT_COOLDOWN_MS = 60 * 1000;
 
+// sync とトークンリフレッシュを直列化するミューテックス。ローテーション中に旧トークンで
+// sync が走ると 401 → トークン誤クリアになるため、両者は必ずこれを通す。
+export { runExclusive } from './authMutex.js';
 
 function toExtensionSyncItem(clip) {
   const payload = {
@@ -64,43 +72,106 @@ function collectClientItemIds(value, ids = new Set()) {
   return ids;
 }
 
-export async function openLoginTab({ force = false } = {}) {
+function validateSyncSuccessResponse(data, pendingClips) {
+  if (
+    data === null
+    || typeof data !== 'object'
+    || Array.isArray(data)
+    || data.ok !== true
+    || !Array.isArray(data.acceptedItemIds)
+  ) {
+    return null;
+  }
+
+  const attemptedIds = new Set(pendingClips.map((clip) => clip.clientItemId));
+  const acceptedIds = new Set();
+  for (const clientItemId of data.acceptedItemIds) {
+    if (
+      typeof clientItemId !== 'string'
+      || !attemptedIds.has(clientItemId)
+      || acceptedIds.has(clientItemId)
+    ) {
+      return null;
+    }
+    acceptedIds.add(clientItemId);
+  }
+
+  return Array.from(acceptedIds);
+}
+
+async function performOpenLoginTab({ force = false } = {}) {
   if (!force) {
     const stored = await storageGet([LOGIN_PROMPT_STORAGE_KEY]);
     const lastOpenedAt = Number(stored[LOGIN_PROMPT_STORAGE_KEY]) || 0;
     if (Date.now() - lastOpenedAt < LOGIN_PROMPT_COOLDOWN_MS) {
-      return { ok: false, reason: 'cooldown' };
+      return { ok: true, skipped: true, reason: 'cooldown' };
     }
   }
 
-  await storageSet({ [LOGIN_PROMPT_STORAGE_KEY]: Date.now() });
-
-  return new Promise((resolve) => {
+  const result = await new Promise((resolve) => {
     chrome.tabs.create({ url: getSiteUrl('/login') }, (tab) => {
       if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
+        resolve({
+          ok: false,
+          reason: 'tab_create_failed',
+          error: chrome.runtime.lastError.message,
+        });
         return;
       }
       resolve({ ok: true, tabId: tab?.id });
     });
   });
+
+  // A failed tabs.create must remain immediately retryable. Record cooldown
+  // only after Chrome confirms that a login tab was actually opened.
+  if (result.ok) {
+    await storageSet({ [LOGIN_PROMPT_STORAGE_KEY]: Date.now() });
+  }
+  return result;
+}
+
+let loginTabInFlight = null;
+export function openLoginTab(options = {}) {
+  if (!loginTabInFlight) {
+    loginTabInFlight = performOpenLoginTab(options)
+      .finally(() => {
+        loginTabInFlight = null;
+      });
+  }
+  return loginTabInFlight;
 }
 
 async function performSyncPendingQueue({ openLoginIfMissingToken = false } = {}) {
   const stored = await storageGet([
     STORAGE_KEYS.extensionInstanceId,
     STORAGE_KEYS.extensionAuthToken,
+    STORAGE_KEYS.extensionLinked,
     STORAGE_KEYS.pendingClips,
   ]);
   const extensionInstanceId = stored[STORAGE_KEYS.extensionInstanceId];
-  const extensionAuthToken = stored[STORAGE_KEYS.extensionAuthToken] || null;
+  const extensionAuthToken = stored[STORAGE_KEYS.extensionAuthToken];
   const pendingClips = normalizePendingClips(stored[STORAGE_KEYS.pendingClips]);
 
   if (pendingClips.length === 0) {
     return { ok: true, skipped: true, reason: 'empty_queue' };
   }
 
-  if (!extensionAuthToken || !extensionInstanceId) {
+  if (!isValidExtensionInstanceId(extensionInstanceId)) {
+    await getOrCreateInstanceIdWhileExclusive();
+  } else if (
+    !isValidExtensionAuthToken(extensionAuthToken)
+    && (
+      extensionAuthToken != null
+      || stored[STORAGE_KEYS.extensionLinked] === true
+    )
+  ) {
+    await clearExtensionAuthState();
+  }
+
+  if (
+    !isValidExtensionAuthToken(extensionAuthToken)
+    || !isValidExtensionInstanceId(extensionInstanceId)
+  ) {
     console.log('[extension-sync] sync start', {
       clipCount: pendingClips.length,
       hasToken: false,
@@ -118,28 +189,31 @@ async function performSyncPendingQueue({ openLoginIfMissingToken = false } = {})
     hasToken: true,
   });
 
-  let response;
-  let data = null;
+  const request = await fetchJsonWithTimeout(getApiEndpoint('extension/sync'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${extensionAuthToken}`,
+    },
+    body: JSON.stringify({
+      extensionInstanceId,
+      items: pendingClips.map(toExtensionSyncItem),
+    }),
+  });
 
-  try {
-    ({ response, data } = await requestJson(getApiEndpoint('extension/sync'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${extensionAuthToken}`,
-      },
-      body: JSON.stringify({
-        extensionInstanceId,
-        items: pendingClips.map(toExtensionSyncItem),
-      }),
-    }));
-  } catch (error) {
+  if (!request.ok) {
     console.warn('[extension-sync] network error; keeping clips queued', {
       clipCount: pendingClips.length,
-      message: error?.message,
+      message: request.error?.message,
+      timedOut: request.timedOut,
     });
-    return { ok: false, queued: true, reason: 'network_error' };
+    return {
+      ok: false,
+      queued: true,
+      reason: request.timedOut ? 'timeout' : 'network_error',
+    };
   }
+  const { response, data } = request;
 
   console.log('[extension-sync] sync result', {
     status: response.status,
@@ -147,45 +221,46 @@ async function performSyncPendingQueue({ openLoginIfMissingToken = false } = {})
   });
 
   if (response.status === 200) {
-    const attemptedIds = new Set(pendingClips.map((clip) => clip.clientItemId));
-    // 本文欠落・壊れたJSON・不正な受理IDを「旧形式の成功」と解釈すると録画を失う。
-    // 旧形式は明示的な ok: true とフィールド省略の場合だけ受け付ける。
-    const hasAcceptedField = data && Object.hasOwn(data, 'acceptedItemIds');
-    if (data?.ok !== true || (hasAcceptedField && (
-      !Array.isArray(data.acceptedItemIds) ||
-      !data.acceptedItemIds.every((id) => typeof id === 'string' && attemptedIds.has(id))
-    ))) {
-      console.warn('[extension-sync] invalid success response; keeping clips queued');
+    const syncedItemIds = validateSyncSuccessResponse(data, pendingClips);
+    if (syncedItemIds === null) {
+      console.warn('[extension-sync] malformed success response; keeping clips queued');
       return { ok: false, queued: true, reason: 'invalid_response' };
     }
-    // 空配列＝受理ゼロ。重複したIDは件数にも重複計上しない。
-    const syncedItemIds = hasAcceptedField
-      ? Array.from(new Set(data.acceptedItemIds))
-      : Array.from(attemptedIds);
+
     await removePendingClipIds(syncedItemIds);
     await storageSet({ [STORAGE_KEYS.lastSyncAt]: new Date().toISOString() });
     return { ok: true, acceptedCount: syncedItemIds.length };
   }
 
   if (response.status === 400) {
+    // 応答に送信対象外の ID が混ざっても、通信中に追加されたクリップは消さない。
     const attemptedIds = new Set(pendingClips.map((clip) => clip.clientItemId));
-    const dropItemIds = Array.from(collectClientItemIds(data?.issues || data))
+    const issueItemIds = Array.from(collectClientItemIds(data?.issues || data))
       .filter((id) => attemptedIds.has(id));
+    if (issueItemIds.length === 0) {
+      // 本番の検証エラー応答は、意図的にスキーマ詳細を返さない。
+      // 一般的な400では不正項目を特定できないため、試行した一括処理全体を削除すると
+      // 受理確認なしで有効なクリップまで失われる。
+      console.warn('[extension-sync] validation error without item IDs; keeping clips queued', {
+        clipCount: pendingClips.length,
+      });
+      return { ok: false, queued: true, reason: 'validation_error' };
+    }
 
-    // リクエスト全体の400から個別クリップの不正は断定できない。特定できた送信分だけ削除。
-    console.warn('[extension-sync] validation error; dropping identified invalid clips', {
-      clipCount: dropItemIds.length,
-      issues: data?.issues || data?.error || data?.message,
+    console.warn('[extension-sync] validation error; dropping identified clips', {
+      clipCount: issueItemIds.length,
     });
-    await removePendingClipIds(dropItemIds);
-    return {
-      ok: false,
-      queued: dropItemIds.length < attemptedIds.size,
-      reason: 'validation_error',
-    };
+    await removePendingClipIds(issueItemIds);
+    return { ok: false, queued: issueItemIds.length < attemptedIds.size, reason: 'validation_error' };
   }
 
   if (response.status === 401) {
+    const current = await storageGet([STORAGE_KEYS.extensionAuthToken]);
+    if (current[STORAGE_KEYS.extensionAuthToken] !== extensionAuthToken) {
+      console.log('[extension-sync] stale sync 401 for replaced token; keeping current token');
+      return { ok: false, queued: true, reason: 'stale_unauthorized' };
+    }
+
     await clearExtensionAuthState();
     console.warn('[extension-sync] auth token rejected; cleared token and kept queue');
     if (openLoginIfMissingToken) {

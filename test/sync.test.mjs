@@ -11,7 +11,7 @@ function clip(clientItemId) {
 
 function setup(t, response) {
   const stored = {
-    extensionInstanceId: 'test-instance', extensionAuthToken: 'test-token',
+    extensionInstanceId: crypto.randomUUID(), extensionAuthToken: 'test-token',
     extensionLinked: true, pendingClips: [clip('a'), clip('b')],
   };
   const previousChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
@@ -58,10 +58,10 @@ test('受理IDの空配列はキューを削除しない', async (t) => {
   assert.equal(stored.pendingClips.length, 2);
 });
 
-test('受理IDが省略された旧形式の明示的成功応答と互換性を保つ', async (t) => {
+test('受理IDがない場合は成功応答でも削除しない', async (t) => {
   const { stored } = setup(t, jsonResponse(200, { ok: true }));
-  assert.equal((await syncPendingQueue()).acceptedCount, 2);
-  assert.deepEqual(stored.pendingClips, []);
+  assert.equal((await syncPendingQueue()).reason, 'invalid_response');
+  assert.equal(stored.pendingClips.length, 2);
 });
 
 for (const data of [null, {}, [], { ok: false },
@@ -85,10 +85,10 @@ test('JSON読込に失敗した200応答でもクリップを削除しない', a
   assert.equal(stored.pendingClips.length, 2);
 });
 
-test('応答に重複したIDがあっても受理件数は重複計上しない', async (t) => {
+test('受理IDが重複した応答は破棄して再送する', async (t) => {
   const { stored } = setup(t, jsonResponse(200, { ok: true, acceptedItemIds: ['a', 'a'] }));
-  assert.equal((await syncPendingQueue()).acceptedCount, 1);
-  assert.deepEqual(stored.pendingClips.map((item) => item.clientItemId), ['b']);
+  assert.equal((await syncPendingQueue()).reason, 'invalid_response');
+  assert.deepEqual(stored.pendingClips.map((item) => item.clientItemId), ['a', 'b']);
 });
 
 test('400で不正項目を特定できない場合は全クリップを保持する', async (t) => {

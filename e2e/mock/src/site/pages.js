@@ -163,7 +163,7 @@ function accountPage(ctx) {
     <button type="button" data-action="link" data-testid="link-button">拡張と連携する</button>
     <button type="button" class="secondary" data-action="refresh-facts">状態を読み直す</button>
   </p>
-  <p class="hint">連携は利用者の操作のあとだけ行います（サイトの linkExtensionToCurrentUserFromUserAction と同じ）。トークンは <code>EXT_LINK_WITH_AUTH_TOKEN</code> で画面から拡張へ渡ります（G-10）。拡張は結果を返さないため、画面は成功したかを知りません。</p>
+  <p class="hint">連携ボタンを押すと、画面から拡張へ短期トークンを渡します。拡張がトークンを交換し、画面には連携結果だけを返します。</p>
   <h2>連携している拡張</h2>
   ${linkedRows(ctx)}
 </section>`,

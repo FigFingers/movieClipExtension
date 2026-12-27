@@ -1,7 +1,40 @@
 import { formatSeconds } from '../util/time.js';
 
 export const MEMO_SIDEBAR_ID = 'nf-memo-sidebar';
+export const CLOSE_COMMENT_PANEL_EVENT = 'ext:close-comment-panel';
+
+// 表示中サイドバーの状態。再オープン時に元のプレイヤー幅を引き継ぎつつ、
+// 前インスタンスのリスナーを確実に外すためモジュールスコープで保持する。
 let activeMemoSession = null;
+
+export function requestCloseCommentPanel() {
+  if (typeof window.dispatchEvent !== 'function') return;
+  const EventConstructor = globalThis.CustomEvent || globalThis.Event;
+  if (typeof EventConstructor !== 'function') return;
+  window.dispatchEvent(new EventConstructor(CLOSE_COMMENT_PANEL_EVENT));
+}
+
+export function closeMemoSidebar() {
+  const session = activeMemoSession;
+  if (session) {
+    session.close();
+    return true;
+  }
+
+  const sidebar = document.getElementById(MEMO_SIDEBAR_ID);
+  if (!sidebar) return false;
+
+  const originalWidth = sidebar.dataset?.originalPlayerWidth;
+  sidebar.remove();
+  const player =
+    document.querySelector('.watch-video--player-view') ||
+    document.querySelector('video')?.parentElement;
+  if (player) {
+    player.style.width =
+      originalWidth === undefined ? '100%' : originalWidth;
+  }
+  return true;
+}
 
 export function openMemoSidebar({
   data = {},
@@ -16,21 +49,25 @@ export function openMemoSidebar({
     document.querySelector('.watch-video--player-view') ||
     document.querySelector('video')?.parentElement;
   if (!player) return null;
+  const focusTarget = document.activeElement;
+
+  requestCloseCommentPanel();
 
   // 直前のサイドバーが残っている場合は旧セッションを無効化する。同じプレイヤーなら
   // 最初に開く前の幅を引き継ぎ、別プレイヤーなら旧プレイヤーの幅をここで復元する。
   const previousSession = activeMemoSession;
-  let originalWidth = player.style.width;
+  if (!previousSession) {
+    // Netflix のクリップ一覧など、メモ以外が同じ領域を使っている場合は、
+    // そのサイドバーが保存した元幅へ戻してからメモ側の originalWidth を取得する。
+    closeMemoSidebar();
+  }
+  const originalWidth =
+    previousSession?.player === player
+      ? previousSession.originalWidth
+      : player.style.width;
   if (previousSession) {
     previousSession.supersede();
-    previousSession.teardown();
-    previousSession.sidebar.remove();
-    if (previousSession.player === player) {
-      originalWidth = previousSession.originalWidth;
-    } else {
-      previousSession.player.style.width = previousSession.originalWidth || '100%';
-    }
-    activeMemoSession = null;
+    previousSession.close({ notify: false, restoreFocus: false });
   }
   document.getElementById(MEMO_SIDEBAR_ID)?.remove();
 
@@ -39,12 +76,16 @@ export function openMemoSidebar({
 
   const sb = document.createElement('div');
   sb.id = MEMO_SIDEBAR_ID;
+  sb.setAttribute('role', 'dialog');
+  sb.setAttribute('aria-modal', 'false');
+  sb.setAttribute('aria-labelledby', `${MEMO_SIDEBAR_ID}-title`);
   sb.style.cssText = `
     position:fixed;top:0;right:0;width:${sidebarPct}%;
     height:100%;background:rgba(0,0,0,.85);padding:10px;
     box-sizing:border-box;z-index:9999;display:flex;flex-direction:column;gap:8px;`;
 
   let removeKeyGuard;
+  let removeMountObserver;
   let session;
   let closed = false;
   let superseded = false;
@@ -52,22 +93,29 @@ export function openMemoSidebar({
   const header = document.createElement('div');
   header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;';
   const title = document.createElement('strong');
+  title.id = `${MEMO_SIDEBAR_ID}-title`;
   title.textContent = sidebarTitle;
   title.style.color = 'white';
   const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
   closeBtn.textContent = '×';
+  closeBtn.setAttribute('aria-label', '録画メモを閉じる');
   closeBtn.style.cssText = 'background:red;color:#fff;border:none;cursor:pointer;';
-  const closeSidebar = () => {
+  const closeSidebar = ({ notify = true, restoreFocus = true } = {}) => {
     if (closed) return;
     closed = true;
     removeKeyGuard?.();
+    removeMountObserver?.();
     // 保存完了が遅れても、現在表示中のセッションだけがプレイヤー幅を変更できる。
     if (activeMemoSession === session) {
       activeMemoSession = null;
-      player.style.width = originalWidth || '100%';
+      player.style.width = originalWidth;
     }
     sb.remove();
-    onClose?.();
+    if (notify) onClose?.();
+    if (restoreFocus && focusTarget?.isConnected) {
+      focusTarget.focus?.();
+    }
   };
   closeBtn.onclick = closeSidebar;
   header.append(title, closeBtn);
@@ -109,47 +157,59 @@ export function openMemoSidebar({
 
   // 二重送信防止（Enter リピート・保存連打・Enter/click 競合）。
   let submitting = false;
-  const submit = async () => {
+  const submit = () => {
     if (submitting || closed || superseded) return;
     submitting = true;
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中…';
-    errorBox.hidden = true;
+    saveStatus.textContent = '';
+    saveStatus.hidden = true;
+    nameInput.disabled = true;
     const enriched = {
       ...data,
       clipName: nameInput.value.trim(),
     };
-    try {
-      // ローカルキューに保存できれば完了。同期待ち（queued: true）は失敗ではない。
-      await onSave(enriched);
-    } catch (error) {
-      console.error('保存エラー:', error);
-      if (!closed && !superseded && activeMemoSession === session) {
-        errorBox.textContent = '保存できませんでした。名前を保持しています。もう一度保存してください。';
-        errorBox.hidden = false;
-      }
-      return;
-    } finally {
-      submitting = false;
-      saveBtn.disabled = false;
-      saveBtn.textContent = '保存';
-    }
-
-    // 閉じた、または置き換えられたパネルの保存完了は現在の再生状態に触れない。
-    if (closed || superseded || activeMemoSession !== session) return;
-    try {
-      // 再生の拒否で保存済みクリップを再送させない。
-      videoPlayer?.play?.()?.catch?.((error) => console.warn('再生再開エラー:', error));
-    } catch (error) {
-      console.warn('再生再開エラー:', error);
-    }
-    closeSidebar();
+    return Promise.resolve()
+      .then(() => onSave(enriched))
+      .then((result) => {
+        // キューに永続化できた場合は、同期待ちでも再保存しない。
+        if (result?.ok === false && result?.queued !== true) {
+          throw new Error('Save was rejected');
+        }
+        // 再オープンで置き換えられた旧セッションは、新しい入力中の再生状態に触れない。
+        if (
+          !closed &&
+          !superseded &&
+          (!activeMemoSession || activeMemoSession === session)
+        ) {
+          // 再生の拒否を保存失敗として扱わない。
+          try {
+            Promise.resolve(videoPlayer?.play?.()).catch(() => {});
+          } catch {
+            // プレイヤーが取り外されても保存は完了している。
+          }
+        }
+        closeSidebar();
+      })
+      .catch(() => {
+        if (closed || superseded) return;
+        submitting = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存';
+        nameInput.disabled = false;
+        saveStatus.hidden = false;
+        saveStatus.textContent = '保存できませんでした。入力は保持されています。もう一度お試しください。';
+        nameInput.focus();
+      });
   };
 
   // パネル内キーはサイトへ渡さず入力欄で処理。Enter で保存（IME 変換確定・リピート除外）。
   const onPanelKey = (e) => {
     if (!sb.contains(e.target)) return;
-    if (
+    if (e.type === 'keydown' && e.key === 'Escape' && !e.isComposing) {
+      e.preventDefault();
+      closeSidebar();
+    } else if (
       e.target === nameInput &&
       e.type === 'keydown' &&
       e.key === 'Enter' &&
@@ -159,7 +219,11 @@ export function openMemoSidebar({
       e.preventDefault();
       submit();
     }
-    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') {
+      e.stopImmediatePropagation();
+    } else {
+      e.stopPropagation();
+    }
   };
   const keyTypes = ['keydown', 'keyup', 'keypress'];
   for (const type of keyTypes) {
@@ -190,16 +254,17 @@ export function openMemoSidebar({
   };
 
   const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
   saveBtn.textContent = '保存';
   saveBtn.style.cssText = 'background:#00c853;border:none;color:#fff;padding:6px;cursor:pointer;';
   saveBtn.onclick = submit;
   sb.appendChild(saveBtn);
 
-  const errorBox = document.createElement('div');
-  errorBox.role = 'alert';
-  errorBox.hidden = true;
-  errorBox.style.cssText = 'font-size:12px;color:#ffb4ab;';
-  sb.appendChild(errorBox);
+  const saveStatus = document.createElement('div');
+  saveStatus.setAttribute('role', 'alert');
+  saveStatus.hidden = true;
+  saveStatus.style.cssText = 'font-size:12px;color:#fff;';
+  sb.appendChild(saveStatus);
 
   document.body.appendChild(sb);
 
@@ -208,15 +273,30 @@ export function openMemoSidebar({
     player,
     originalWidth,
     teardown: removeKeyGuard,
+    close: closeSidebar,
     supersede: () => {
       superseded = true;
     },
   };
   activeMemoSession = session;
 
+  const MutationObserverConstructor = globalThis.MutationObserver;
+  const observationRoot = document.documentElement || document.body;
+  if (
+    typeof MutationObserverConstructor === 'function' &&
+    observationRoot
+  ) {
+    const mountObserver = new MutationObserverConstructor(() => {
+      if (!closed && !sb.isConnected) {
+        closeSidebar({ restoreFocus: false });
+      }
+    });
+    mountObserver.observe(observationRoot, { childList: true, subtree: true });
+    removeMountObserver = () => mountObserver.disconnect();
+  }
+
   nameInput.focus();
   nameInput.select();
 
   return sb;
 }
-

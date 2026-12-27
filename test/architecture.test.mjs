@@ -7,10 +7,11 @@ import { enqueueClip } from '../src/background/clipQueue.js';
 import { toExtensionClipPayload } from '../src/shared/clipPayload.js';
 import { installChromeStorage, deferred, sampleClip } from '../test-support/chrome.mjs';
 
+const INSTANCE_ID = crypto.randomUUID();
 const site = { url: 'http://localhost:3000/account' };
-const initialAuth = { extensionInstanceId: 'instance', extensionAuthToken: 'old-token', extensionLinked: true };
+const initialAuth = { extensionInstanceId: INSTANCE_ID, extensionAuthToken: 'old-token', extensionLinked: true };
 const saveToken = (token = 'new-token') => handleStateMessage({
-  type: 'SAVE_EXTENSION_AUTH_TOKEN', extensionInstanceId: 'instance', extensionAuthToken: token,
+  type: 'SAVE_EXTENSION_AUTH_TOKEN', extensionInstanceId: INSTANCE_ID, extensionAuthToken: token,
 }, site);
 
 test('初回ID要求を共有し、永続化後に同じIDを全callerへ返す', async (t) => {
@@ -25,12 +26,12 @@ for (const url of ['https://www.netflix.com/watch/1', 'http://localhost:3001/acc
   test(`サイト以外からの認証更新を拒否する: ${url}`, async (t) => {
     const { stored, writes } = installChromeStorage(t, initialAuth);
     const result = await handleStateMessage({
-      type: 'SAVE_EXTENSION_AUTH_TOKEN', extensionInstanceId: 'instance', extensionAuthToken: 'untrusted',
+      type: 'SAVE_EXTENSION_AUTH_TOKEN', extensionInstanceId: INSTANCE_ID, extensionAuthToken: 'untrusted',
     }, { url });
     assert.equal(result.reason, 'forbidden');
     assert.equal(stored.extensionAuthToken, 'old-token');
     assert.equal(writes.length, 0);
-    assert.equal((await handleStateMessage({ type: 'UNLINK_EXTENSION', extensionInstanceId: 'instance' }, { url })).reason, 'forbidden');
+    assert.equal((await handleStateMessage({ type: 'UNLINK_EXTENSION', extensionInstanceId: INSTANCE_ID }, { url })).reason, 'forbidden');
   });
 }
 
@@ -59,7 +60,7 @@ test('トークン更新と再連携の競合で新しい連携を上書きし�
   const refreshing = checkAndRefreshToken();
   await started.promise;
   const saving = saveToken();
-  response.resolve({ status: 200, json: async () => ({ extensionAuthToken: 'rotated-old-token' }) });
+  response.resolve({ status: 200, json: async () => ({ ok: true, extensionAuthToken: 'rotated-old-token', expiresAt: '2099-01-01T00:00:00Z' }) });
   await refreshing;
   await saving;
   assert.equal(stored.extensionAuthToken, 'new-token');
@@ -94,12 +95,12 @@ test('認証保存が失敗しても後続の保存を実行できる', async (t
 
 test('解除は一回の書込みで認証全体を消し、IDとクリップは保持する', async (t) => {
   const { stored, writes } = installChromeStorage(t, { ...initialAuth, pendingClips: [sampleClip()], extensionTokenRefreshBackoff: { failureCount: 3 } });
-  assert.equal((await handleStateMessage({ type: 'UNLINK_EXTENSION', extensionInstanceId: 'instance' }, site)).ok, true);
+  assert.equal((await handleStateMessage({ type: 'UNLINK_EXTENSION', extensionInstanceId: INSTANCE_ID }, site)).ok, true);
   assert.equal(writes.length, 1);
   assert.equal(stored.extensionAuthToken, null);
   assert.equal(stored.extensionLinked, false);
   assert.equal(stored.extensionTokenRefreshBackoff, null);
-  assert.equal(stored.extensionInstanceId, 'instance');
+  assert.equal(stored.extensionInstanceId, INSTANCE_ID);
   assert.equal(stored.pendingClips.length, 1);
 });
 
