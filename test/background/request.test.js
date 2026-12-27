@@ -51,7 +51,7 @@ test('fetchJsonWithTimeout aborts while waiting for response headers', async () 
       const result = await request;
       assert.equal(result.ok, false);
       assert.equal(result.timedOut, true);
-      assert.equal(result.error.name, 'AbortError');
+      assert.equal(result.error.name, 'TimeoutError');
     }
   );
 });
@@ -74,7 +74,7 @@ test('fetchJsonWithTimeout aborts while consuming the response JSON body', async
       const result = await request;
       assert.equal(result.ok, false);
       assert.equal(result.timedOut, true);
-      assert.equal(result.error.name, 'AbortError');
+      assert.equal(result.error.name, 'TimeoutError');
     }
   );
 });

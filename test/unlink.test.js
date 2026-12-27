@@ -126,6 +126,9 @@ test('解除すると認証情報を消し、instanceId と未送信クリップ
   assert.deepEqual(store, {
     extensionInstanceId: INSTANCE_ID,
     extensionLinked: false,
+    extensionAuthToken: null,
+    extensionTokenExpiresAt: null,
+    extensionTokenRefreshBackoff: null,
     pendingClips,
   });
 });
@@ -232,7 +235,7 @@ test('トークン更新中に解除されたら旧方式の保存待ちと更�
   assert.equal((await refreshing).reason, 'superseded');
   assert.equal((await pendingSave).reason, 'unlinked_during_exchange');
   assert.equal(isLinked(), false);
-  assert.equal(store.extensionTokenRefreshBackoff, undefined);
+  assert.equal(store.extensionTokenRefreshBackoff, null);
 });
 
 test('トークン更新の応答待ち中に解除されたら、新しいトークンを保存しない', async () => {

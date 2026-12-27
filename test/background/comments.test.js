@@ -386,7 +386,7 @@ test('comments heal an invalid stored instance ID before any fetch', async () =>
 
   assert.equal(fetchCalls, 0);
   assert.notEqual(state.extensionInstanceId, 'corrupted-id');
-  assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
+  assert.equal(state.extensionAuthToken, null);
   assert.equal(state.extensionLinked, false);
 });
 
@@ -433,9 +433,9 @@ test('a 401 for the current token clears auth state', async () => {
     assert.equal(result.reason, 'unauthorized');
   });
 
-  assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
-  assert.equal(Object.hasOwn(state, 'extensionTokenExpiresAt'), false);
-  assert.equal(Object.hasOwn(state, 'extensionTokenRefreshBackoff'), false);
+  assert.equal(state.extensionAuthToken, null);
+  assert.equal(state.extensionTokenExpiresAt, null);
+  assert.equal(state.extensionTokenRefreshBackoff, null);
   assert.equal(state.extensionLinked, false);
 });
 
@@ -514,7 +514,7 @@ test('a re-link queued first is visible to the following comments request', asyn
   });
 
   assert.equal(authorization, 'Bearer new-token');
-  assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
+  assert.equal(state.extensionAuthToken, null);
   assert.equal(state.extensionLinked, false);
 });
 

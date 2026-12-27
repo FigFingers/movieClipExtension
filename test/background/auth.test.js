@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { handleStateMessage } from '../../src/background/stateMessages.js';
 import { unlinkExtension } from '../../src/background/unlink.js';
 import { saveExtensionAuthTokenInBackground } from '../../src/background/authState.js';
 import {
-  enqueuePendingClipInBackground,
   openLoginTab,
   runExclusive,
   syncPendingQueue,
@@ -136,9 +136,9 @@ test('instance ID generation coalesces concurrent calls and heals invalid storag
   });
 
   assert.notEqual(state.extensionInstanceId, 'corrupted-id');
-  assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
-  assert.equal(Object.hasOwn(state, 'extensionTokenExpiresAt'), false);
-  assert.equal(Object.hasOwn(state, 'extensionTokenRefreshBackoff'), false);
+  assert.equal(state.extensionAuthToken, null);
+  assert.equal(state.extensionTokenExpiresAt, null);
+  assert.equal(state.extensionTokenRefreshBackoff, null);
   assert.equal(state.extensionLinked, false);
 });
 
@@ -155,7 +155,7 @@ test('instance ID generation re-reads storage after the in-flight operation sett
     const regenerated = await getOrCreateInstanceId();
     assert.notEqual(regenerated, INSTANCE_ID);
     assert.equal(state.extensionInstanceId, regenerated);
-    assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
+    assert.equal(state.extensionAuthToken, null);
     assert.equal(state.extensionLinked, false);
   });
 });
@@ -235,7 +235,7 @@ test('解除後の再連携は保存し、解除前にキューに入った旧�
     assert.deepEqual(await unlinkSecond, { ok: true });
   });
 
-  assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
+  assert.equal(state.extensionAuthToken, null);
   assert.equal(state.extensionLinked, false);
 });
 
@@ -580,8 +580,8 @@ test('a clip enqueued while sync removes accepted IDs is not lost', async () => 
       },
     }, async () => {
       chrome.runtime.sendMessage = (message, callback) => {
-        assert.equal(message?.type, 'ENQUEUE_PENDING_CLIP');
-        enqueuePendingClipInBackground(message.clip).then(callback);
+        assert.equal(message?.type, 'ENQUEUE_CLIP');
+        handleStateMessage(message, {}).then(callback);
       };
 
       const syncPromise = syncPendingQueue();
@@ -590,6 +590,7 @@ test('a clip enqueued while sync removes accepted IDs is not lost', async () => 
       await removalReadStarted;
 
       const enqueuePromise = enqueueClip({
+        title: 'Test', service: 'Netflix',
         clientItemId: 'new-item',
         url: 'https://www.netflix.com/watch/2',
         startTime: 3,
@@ -680,8 +681,8 @@ test('enqueue stays responsive during sync fetch and coalesces a follow-up sync'
   try {
     await withChromeState(state, {}, async () => {
       chrome.runtime.sendMessage = (message, callback) => {
-        assert.equal(message?.type, 'ENQUEUE_PENDING_CLIP');
-        enqueuePendingClipInBackground(message.clip).then(callback);
+        assert.equal(message?.type, 'ENQUEUE_CLIP');
+        handleStateMessage(message, {}).then(callback);
       };
 
       const firstSync = syncPendingQueue();
@@ -689,6 +690,7 @@ test('enqueue stays responsive during sync fetch and coalesces a follow-up sync'
 
       const enqueueOutcome = await Promise.race([
         enqueueClip({
+          title: 'Test', service: 'Netflix',
           clientItemId: 'second-item',
           url: 'https://www.netflix.com/watch/2',
           startTime: 3,
@@ -845,7 +847,7 @@ test('a sync 400 drops only client item IDs explicitly identified by the server'
     await withChromeState(state, {}, async () => {
       assert.deepEqual(await syncPendingQueue(), {
         ok: false,
-        queued: false,
+        queued: true,
         reason: 'validation_error',
       });
     });
@@ -892,7 +894,7 @@ test('clip sync heals an invalid stored instance ID before any fetch', async () 
 
   assert.equal(fetchCalls, 0);
   assert.notEqual(state.extensionInstanceId, 'corrupted-id');
-  assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
+  assert.equal(state.extensionAuthToken, null);
   assert.equal(state.extensionLinked, false);
   assert.equal(state.pendingClips.length, 1);
 });
@@ -1028,8 +1030,8 @@ test('token refresh heals an invalid stored instance ID before any fetch', async
 
   assert.equal(fetchCalls, 0);
   assert.notEqual(state.extensionInstanceId, 'corrupted-id');
-  assert.equal(Object.hasOwn(state, 'extensionAuthToken'), false);
-  assert.equal(Object.hasOwn(state, 'extensionTokenExpiresAt'), false);
+  assert.equal(state.extensionAuthToken, null);
+  assert.equal(state.extensionTokenExpiresAt, null);
   assert.equal(state.extensionLinked, false);
 });
 
@@ -1095,9 +1097,9 @@ test('token refresh 401 clears only the token used by that request', async () =>
     globalThis.fetch = originalFetch;
   }
 
-  assert.equal(Object.hasOwn(currentState, 'extensionAuthToken'), false);
-  assert.equal(Object.hasOwn(currentState, 'extensionTokenExpiresAt'), false);
-  assert.equal(Object.hasOwn(currentState, 'extensionTokenRefreshBackoff'), false);
+  assert.equal(currentState.extensionAuthToken, null);
+  assert.equal(currentState.extensionTokenExpiresAt, null);
+  assert.equal(currentState.extensionTokenRefreshBackoff, null);
   assert.equal(currentState.extensionLinked, false);
 
   const staleState = {

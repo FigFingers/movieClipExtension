@@ -1,49 +1,42 @@
-export const BACKGROUND_REQUEST_TIMEOUT_MS = 15 * 1000;
+export const API_REQUEST_TIMEOUT_MS = 15_000;
 
-async function parseJson(response) {
+// ヘッダーだけでなくJSON本文にも期限を適用。fetchがabortを無視しても排他処理を解放する。
+export async function requestJson(url, options = {}, { timeoutMs = API_REQUEST_TIMEOUT_MS } = {}) {
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error('API request timed out');
+      error.name = 'TimeoutError';
+      controller.abort(error);
+      reject(error);
+    }, timeoutMs);
+  });
   try {
-    return await response.json();
-  } catch (error) {
-    if (error?.name === 'AbortError') throw error;
-    return null;
+    return await Promise.race([
+      (async () => {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        let data;
+        try { data = await response.json(); }
+        catch (error) {
+          if (controller.signal.aborted || error?.name === 'AbortError') throw error;
+          data = null;
+        }
+        return { response, data };
+      })(),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/**
- * Bound both receipt of response headers and consumption of the JSON body.
- * Native fetch observes AbortSignal, so callers holding the background mutex
- * cannot leave it permanently pending on an unresponsive API request.
- */
-export async function fetchJsonWithTimeout(
-  url,
-  options = {},
-  timeoutMs = BACKGROUND_REQUEST_TIMEOUT_MS
-) {
-  const abortController = new AbortController();
-  const timeoutId = setTimeout(() => {
-    abortController.abort();
-  }, timeoutMs);
-
+export async function fetchJsonWithTimeout(url, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS) {
   try {
-    const response = await fetch(url, {
-      ...options,
-      signal: abortController.signal,
-    });
-    const data = await parseJson(response);
-    if (abortController.signal.aborted) {
-      const error = new Error('Request timed out');
-      error.name = 'AbortError';
-      return { ok: false, error, timedOut: true };
-    }
-    return { ok: true, response, data };
+    const result = await requestJson(url, options, { timeoutMs });
+    return { ok: true, ...result };
   } catch (error) {
-    const timedOut = abortController.signal.aborted;
-    return {
-      ok: false,
-      error,
-      timedOut,
-    };
-  } finally {
-    clearTimeout(timeoutId);
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    return { ok: false, error, timedOut };
   }
 }

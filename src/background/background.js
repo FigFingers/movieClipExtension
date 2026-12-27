@@ -4,22 +4,20 @@ import {
 } from './comments.js';
 import { fetchClipList } from './clips.js';
 import { createPlaybackOwnershipManager } from './playbackOwnership.js';
-import { saveExtensionAuthTokenInBackground } from './authState.js';
+import { handleStateMessage } from './stateMessages.js';
 import {
   PLAYBACK_CLEANUP_RETRY_DELAY_MINUTES,
   runDetachedTask,
   runPlaybackCleanupTask,
 } from './detachedTasks.js';
 import {
-  enqueuePendingClipInBackground,
   openLoginTab,
   syncPendingQueue,
 } from './sync.js';
 import { checkAndRefreshToken } from './tokenRefresh.js';
 import { getOrCreateInstanceId } from './instanceId.js';
 
-import { isSiteSender, registerLinkTokenExchange } from './linkTokenExchange.js';
-import { UNLINK_EXTENSION, unlinkExtension } from './unlink.js';
+import { registerLinkTokenExchange } from './linkTokenExchange.js';
 
 const DEMO_BASE_URL = 'http://localhost:3000/';
 const WELCOME_VERSION_KEY = 'lastSeenWelcomeVersion';
@@ -84,13 +82,8 @@ function respondToAsyncRequest(promise, sendResponse, reason = 'request_failed')
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === 'ENQUEUE_PENDING_CLIP') {
-    return respondToAsyncRequest(
-      enqueuePendingClipInBackground(message.clip),
-      sendResponse,
-      'enqueue_failed'
-    );
-  }
+  const pending = handleStateMessage(message, sender);
+  if (pending) return respondToAsyncRequest(pending, sendResponse, 'state_failed');
 
   if (message?.type === 'FETCH_CLIP_COMMENTS') {
     return respondToAsyncRequest(fetchClipComments({
@@ -112,18 +105,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       clipId: message.clipId,
       body: message.body,
     }), sendResponse);
-  }
-
-  if (message?.type === 'SAVE_EXTENSION_AUTH_TOKEN') {
-    if (!isSiteSender(sender)) {
-      sendResponse({ ok: false, reason: 'forbidden' });
-      return;
-    }
-    return respondToAsyncRequest(saveExtensionAuthTokenInBackground({
-      extensionInstanceId: message.extensionInstanceId,
-      extensionAuthToken: message.extensionAuthToken,
-      expiresAt: message.expiresAt,
-    }), sendResponse, 'save_auth_failed');
   }
 
   if (message?.type === 'OPEN_LOGIN_TAB') {
@@ -365,17 +346,6 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// content script はこのメッセージ経由で ID を取得し、自前生成せず background に一本化する。
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type !== 'GET_OR_CREATE_INSTANCE_ID') return;
-
-  getOrCreateInstanceId()
-    .then((extensionInstanceId) => sendResponse({ ok: true, extensionInstanceId }))
-    .catch((error) => sendResponse({ ok: false, message: error?.message }));
-
-  return true; // 非同期応答
-});
-
 // Netflix プレイヤーへのシーク（content script から {type:"seek", sec} を受け取る）
 // リスナーを async にすると戻り値が Promise になり `return true` が効かず応答ポートが
 // 閉じるため、同期リスナー + 内部 async 関数の形にしている。
@@ -440,15 +410,3 @@ async function handleSeekMessage(sec, sender) {
 
 // サイト画面から受けた linkToken を、background で拡張用トークンに交換する。
 registerLinkTokenExchange();
-
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== UNLINK_EXTENSION) return;
-
-  return respondToAsyncRequest(
-    isSiteSender(sender)
-      ? unlinkExtension(message)
-      : Promise.resolve({ ok: false, reason: 'forbidden' }),
-    sendResponse,
-    'unlink_failed'
-  );
-});

@@ -116,7 +116,7 @@ async function performCheckAndRefreshToken() {
 
   if (!isValidExtensionAuthToken(token)) {
     if (
-      token !== undefined
+      token != null
       || stored[STORAGE_KEYS.extensionLinked] === true
     ) {
       await clearExtensionAuthState();

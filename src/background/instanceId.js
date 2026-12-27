@@ -1,6 +1,6 @@
 import {
   STORAGE_KEYS,
-  clearExtensionAuthState,
+  clearedAuthState,
   storageGet,
   storageSet,
 } from './../shared/storage.js';
@@ -17,10 +17,8 @@ async function readOrCreateInstanceId() {
   // 認証トークンはinstance IDに紐づく。IDが欠落または破損しているのに
   // 古いトークンを保持すると、連携済みと誤表示され、後続の401で消去されるまで
   // すべてのAPIリクエストが失敗し続ける。
-  await clearExtensionAuthState();
-
   const extensionInstanceId = crypto.randomUUID();
-  await storageSet({ [STORAGE_KEYS.extensionInstanceId]: extensionInstanceId });
+  await storageSet({ ...clearedAuthState(), [STORAGE_KEYS.extensionInstanceId]: extensionInstanceId });
   return extensionInstanceId;
 }
 

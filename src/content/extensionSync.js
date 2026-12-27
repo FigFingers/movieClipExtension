@@ -1,3 +1,5 @@
+import { toExtensionClipPayload } from '../shared/clipPayload.js';
+import { sendRuntimeMessage } from '../shared/runtime.js';
 import {
   STORAGE_KEYS,
   storageGet,
@@ -12,49 +14,7 @@ import {
 // background(src/background/sync.js, tokenRefresh.js)が担う。content の fetch はページ
 // オリジンの CORS に従いサイト API に弾かれるため、ここに fetch を戻してはならない。
 
-export { STORAGE_KEYS };
-
-function createUuid() {
-  return crypto.randomUUID();
-}
-
-function firstPresent(...values) {
-  return values.find((value) => value !== undefined && value !== null && value !== '');
-}
-
-function nullableString(value) {
-  if (value === undefined || value === null) return null;
-  const text = String(value).trim();
-  return text || null;
-}
-
-function normalizeNumber(value, fieldName) {
-  const numberValue = Number(value);
-  if (!Number.isFinite(numberValue)) {
-    throw new Error(`Invalid clip ${fieldName}: ${value}`);
-  }
-  return numberValue;
-}
-
-function normalizeUrl(value) {
-  const rawUrl = firstPresent(value, location.href);
-  if (!rawUrl) {
-    throw new Error('Clip url is required');
-  }
-  return new URL(String(rawUrl), location.origin).href;
-}
-
-function sendRuntimeMessage(message) {
-  return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage(message, (response) => {
-      if (chrome.runtime.lastError) {
-        reject(new Error(chrome.runtime.lastError.message));
-        return;
-      }
-      resolve(response);
-    });
-  });
-}
+export { STORAGE_KEYS, toExtensionClipPayload };
 
 export async function getOrCreateExtensionInstanceId() {
   const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
@@ -105,35 +65,11 @@ export async function saveExtensionAuthToken(extensionInstanceId, extensionAuthT
   return Boolean(result?.ok);
 }
 
-export function toExtensionClipPayload(clip) {
-  const startTimeValue = firstPresent(clip?.startTime, clip?.StartTime);
-  const endTimeValue = firstPresent(clip?.endTime, clip?.EndTime);
-  const clientItemId = firstPresent(clip?.clientItemId, clip?.localClientItemId) || createUuid();
-
-  return {
-    clientItemId: String(clientItemId),
-    title: nullableString(clip?.title),
-    url: normalizeUrl(firstPresent(clip?.url, clip?.URL)),
-    startTime: normalizeNumber(startTimeValue, 'startTime'),
-    endTime: normalizeNumber(endTimeValue, 'endTime'),
-    service: nullableString(clip?.service),
-    clipName: nullableString(clip?.clipName),
-    epnumber: nullableString(clip?.epnumber),
-    createdAt: clip?.createdAt || new Date().toISOString(),
-  };
-}
-
 export async function enqueueClip(clip) {
-  const normalizedClip = toExtensionClipPayload(clip);
-  const result = await sendRuntimeMessage({
-    type: 'ENQUEUE_PENDING_CLIP',
-    clip: normalizedClip,
-  });
-  if (!result?.ok) {
-    throw new Error(result?.message || result?.reason || 'Failed to enqueue clip');
-  }
-
-  return normalizedClip;
+  const normalized = toExtensionClipPayload(clip, { pageUrl: globalThis.location?.href });
+  const response = await sendRuntimeMessage({ type: 'ENQUEUE_CLIP', clip: normalized });
+  if (!response?.ok || !response.clip) throw new Error(response?.message || 'Failed to save clip');
+  return response.clip;
 }
 
 export async function syncPendingQueue(options = {}) {

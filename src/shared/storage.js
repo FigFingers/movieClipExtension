@@ -52,12 +52,16 @@ export function normalizePendingClips(value) {
   return value.filter((clip) => clip?.clientItemId && clip?.url);
 }
 
-export async function clearExtensionAuthState() {
-  await storageRemove([
-    STORAGE_KEYS.extensionAuthToken,
-    STORAGE_KEYS.extensionTokenExpiresAt,
-    // トークンを捨てる以上、旧トークンで積み上がったリフレッシュ抑制も持ち越さない。
-    STORAGE_KEYS.extensionTokenRefreshBackoff,
-  ]);
-  await storageSet({ [STORAGE_KEYS.extensionLinked]: false });
+export function clearedAuthState() {
+  // 1回の書込みで認証全体を更新し、linkedだけが古い中間状態を公開しない。
+  return {
+    [STORAGE_KEYS.extensionAuthToken]: null,
+    [STORAGE_KEYS.extensionTokenExpiresAt]: null,
+    [STORAGE_KEYS.extensionTokenRefreshBackoff]: null,
+    [STORAGE_KEYS.extensionLinked]: false,
+  };
+}
+
+export function clearExtensionAuthState() {
+  return storageSet(clearedAuthState());
 }

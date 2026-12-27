@@ -22,14 +22,18 @@ PowerShell で `npm.ps1` が実行ポリシーに拒否される場合は、各�
 | コマンド | 用途 |
 | --- | --- |
 | `npm ci` | `package-lock.json` に従う依存関係の導入 |
-| `npm run dev` | webpack の watch ビルド（実行を継続する） |
+| `npm run watch` | webpack の watch ビルド |
+| `npm run dev` | モックと開発用 Chromium を起動し、変更を再ビルド。localhost:3000 は実サイトに接続 |
+| `npm run test:e2e:install` | Playwright 用の Chromium を準備 |
+| `npm run test:e2e` | 本番ビルド後にモックを使った E2E を実行 |
+| `npm run screenshots` | モック上で使用画面を撮影 |
 | `npm run lint` | Biome の lint |
 | `npm test` | Node 標準のテストランナー（`node --test`） |
 | `npm run build` | `dist/` に本番用バンドルを生成 |
 
-- PR 作成前に CI と同じ `npm run lint` → `npm test` → `npm run build` を実行する。実行できなければ理由を報告する。
-- テストは `test/` にある。テスト件数は固定値を信用せず、実行結果の成功・失敗・スキップ数を報告する。
-- Biome は formatter が無効で、lint 対象は `src/**/*.js` / `*.json` / `webpack.config.js`。`chrome` はグローバル宣言済み。既存の書式を維持し、無関係な一括整形を避ける。
+- PR 作成前に CI と同じ `npm run lint` → `npm test` → Chromium の準備 → `npm run test:e2e`（ビルドを含む）を実行する。実行できなければ理由を報告する。
+- 単体テストは `test/`、モックを使う E2E は `e2e/` にある。テスト件数は固定値を信用せず、実行結果の成功・失敗・スキップ数を報告する。
+- Biome は formatter が無効で、lint 対象は `src/**/*.js` / `e2e/**/*.js` / `e2e/**/*.mjs` / `*.json` / `webpack.config.js`。`chrome` はグローバル宣言済み。既存の書式を維持し、無関係な一括整形を避ける。
 - warning と error を区別し、変更前からある問題を今回の変更による問題と混同しない。
 - ロジックの修正では影響する挙動を既存のテスト方式で検証する。ブラウザの実動作まで自動テストで確認済みとは扱わない。
 
@@ -58,7 +62,7 @@ manifest / entry を変えた場合は、生成物と直接参照ファイルが
 
 その他の主な境界:
 
-- `src/content/common.js`: 共通 seek・保存・メモサイドバー・タブ表示制御。
+- `src/content/common.js`: 共通 seek・保存・タブ表示制御。メモ画面は `src/content/memoSidebar.js`。
 - `src/content/extensionSync.js`: content 側の連携状態と保存要求。キューの更新と同期実行は background に依頼する。
 - `src/background/sync.js` / `src/background/tokenRefresh.js`: API 同期とトークン更新。
 - `src/shared/storage.js`: content / background 共用。`window`・`document`・`location` への依存を持ち込まない。

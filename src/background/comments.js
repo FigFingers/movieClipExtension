@@ -215,7 +215,7 @@ async function requestCommentsApi({ method, value, signal, deadline }) {
 
   if (!isValidExtensionAuthToken(extensionAuthToken)) {
     if (
-      extensionAuthToken !== undefined
+      extensionAuthToken != null
       || stored[STORAGE_KEYS.extensionLinked] === true
     ) {
       await clearExtensionAuthState();
