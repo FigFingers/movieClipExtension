@@ -10,7 +10,11 @@ const EXPIRES_LATER = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOStrin
 const messageListeners = [];
 const originalConsole = { log: console.log, warn: console.warn };
 const originalFetch = globalThis.fetch;
-let store = {};
+let store = { extensionInstanceId: INSTANCE_ID };
+let finishStartupSync;
+const startupSync = new Promise((resolve) => {
+  finishStartupSync = resolve;
+});
 let requests = [];
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -26,6 +30,7 @@ globalThis.chrome = {
     onConnect: ignoreListener,
     sendMessage: (message, callback) => dispatch(message).then(callback),
   },
+  tabs: { onRemoved: ignoreListener, onCreated: ignoreListener, onUpdated: ignoreListener },
   alarms: { create: () => {}, onAlarm: ignoreListener },
   storage: {
     local: {
@@ -34,7 +39,10 @@ globalThis.chrome = {
         for (const key of [].concat(keys)) {
           if (key in store) result[key] = store[key];
         }
-        setImmediate(callback, result);
+        setImmediate(() => {
+          callback(result);
+          if (keys.includes('pendingClips')) finishStartupSync();
+        });
       },
       set(items, callback) {
         Object.assign(store, items);
@@ -51,6 +59,7 @@ globalThis.chrome = {
 function dispatch(message, sender = SITE_SENDER) {
   return new Promise((resolve) => {
     const pending = messageListeners.filter((listener) => listener(message, sender, resolve) === true);
+    assert.ok(pending.length <= 1, message.type);
     if (pending.length === 0) resolve(undefined);
   });
 }
@@ -79,7 +88,7 @@ console.log = () => {};
 await import('../src/background/background.js');
 const { checkAndRefreshToken } = await import('../src/background/tokenRefresh.js');
 const { handleExtensionUnlinked } = await import('../src/content/extensionSync.js');
-await tick();
+await startupSync;
 
 beforeEach(() => {
   console.log = () => {};
@@ -199,6 +208,33 @@ test('サイトのページ以外からの解除を受け付けない', async ()
   assert.equal(store.extensionAuthToken, 'current');
 });
 
+test('旧方式のトークン保存もサイトのページ以外から受け付けない', async () => {
+  const result = await dispatch({
+    type: 'SAVE_EXTENSION_AUTH_TOKEN',
+    extensionInstanceId: INSTANCE_ID,
+    extensionAuthToken: 'unexpected',
+  }, { origin: 'https://www.netflix.com' });
+  assert.deepEqual(result, { ok: false, reason: 'forbidden' });
+  assert.equal(isLinked(), false);
+});
+
+test('トークン更新中に解除されたら旧方式の保存待ちと更新失敗のバックオフを破棄する', async () => {
+  Object.assign(store, { extensionAuthToken: 'current', extensionTokenExpiresAt: EXPIRES_SOON });
+  const refreshing = checkAndRefreshToken();
+  const request = await waitForRequest();
+  const pendingSave = dispatch({
+    type: 'SAVE_EXTENSION_AUTH_TOKEN',
+    extensionInstanceId: INSTANCE_ID,
+    extensionAuthToken: 'old',
+  });
+  await unlink();
+  request.respond(500, {});
+  assert.equal((await refreshing).reason, 'superseded');
+  assert.equal((await pendingSave).reason, 'unlinked_during_exchange');
+  assert.equal(isLinked(), false);
+  assert.equal(store.extensionTokenRefreshBackoff, undefined);
+});
+
 test('トークン更新の応答待ち中に解除されたら、新しいトークンを保存しない', async () => {
   for (let delay = 0; delay < 8; delay += 1) {
     store = {
@@ -213,7 +249,7 @@ test('トークン更新の応答待ち中に解除されたら、新しいト�
 
     const unlinkFirst = delay === 0;
     if (unlinkFirst) await unlink();
-    request.respond(200, { extensionAuthToken: 'rotated', expiresAt: EXPIRES_LATER });
+    request.respond(200, { ok: true, extensionAuthToken: 'rotated', expiresAt: EXPIRES_LATER });
     for (let i = 0; i < delay; i += 1) await tick();
     const [result] = await Promise.all([refreshing, unlinkFirst ? null : unlink()]);
 
@@ -229,7 +265,7 @@ test('トークン更新中に再連携されたら、再連携のトークン�
 
   store.extensionAuthToken = 'relinked';
   store.extensionTokenExpiresAt = EXPIRES_LATER;
-  request.respond(200, { extensionAuthToken: 'rotated', expiresAt: EXPIRES_LATER });
+  request.respond(200, { ok: true, extensionAuthToken: 'rotated', expiresAt: EXPIRES_LATER });
 
   assert.deepEqual(await refreshing, { ok: false, reason: 'superseded' });
   assert.equal(store.extensionAuthToken, 'relinked');
@@ -239,6 +275,7 @@ test('解除も再連携もなければ、更新したトークンを保存す�
   Object.assign(store, { extensionAuthToken: 'current', extensionTokenExpiresAt: EXPIRES_SOON });
   const refreshing = checkAndRefreshToken();
   (await waitForRequest()).respond(200, {
+    ok: true,
     extensionAuthToken: 'rotated',
     expiresAt: EXPIRES_LATER,
   });

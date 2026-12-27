@@ -3,6 +3,7 @@ import {
   clearExtensionAuthState,
   storageGet,
 } from './../shared/storage.js';
+import { isValidExtensionInstanceId } from '../shared/authValidation.js';
 
 export const UNLINK_EXTENSION = 'UNLINK_EXTENSION';
 
@@ -19,7 +20,7 @@ export function getAuthGeneration() {
 export async function unlinkExtension(message) {
   const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
   const extensionInstanceId = stored[STORAGE_KEYS.extensionInstanceId];
-  if (!extensionInstanceId || message?.extensionInstanceId !== extensionInstanceId) {
+  if (!isValidExtensionInstanceId(extensionInstanceId) || message?.extensionInstanceId !== extensionInstanceId) {
     return { ok: false, reason: 'instance_mismatch' };
   }
 

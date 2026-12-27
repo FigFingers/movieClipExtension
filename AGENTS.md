@@ -36,30 +36,30 @@ PowerShell で `npm.ps1` が実行ポリシーに拒否される場合は、各�
 ## 読み込み経路と主なファイル
 
 `dist/` は Git 管理外の生成物。直接編集・コミットせず、ソースを修正してビルドする。
-現在の webpack entry は以下の4つ。entry やその依存ソースを変えたらビルドが必要。
+現在の webpack entry は以下の5つ。entry やその依存ソースを変えたらビルドが必要。
 
 | ソース | manifest が読み込む出力 | 役割 |
 | --- | --- | --- |
 | `src/background/background.js` | `dist/background.js` | Service Worker、runtime メッセージ、alarm、Netflix seek |
 | `src/content/content_netflix.js` | `dist/content.js` | Netflix の記録 UI・クリップ／プレイリスト再生 |
 | `src/content/content_disney.js` | `dist/content_disney.js` | Disney+ の記録 UI・クリップ／プレイリスト再生 |
+| `src/content/getClipData.js` | `dist/getClipData.js` | ローカルサイトからのクリップ／プレイリスト再生入力 |
 | `src/content/extension_link.js` | `dist/extension_link.js` | localhost / 127.0.0.1 の認証・連携ブリッジ |
 
 以下は manifest から直接読み込まれる通常のスクリプトで、webpack の entry ではない。
 ここに実行時の `import` / `export` を追加する場合は、読み込み方式の変更も必要になる。
 
 - `src/inject/inject_script.js` / `src/util/history_change.js`: Netflix のページ・履歴フック。
-- `src/content/getClipData.js`: ローカルサイトからのクリップ／プレイリスト再生入力。
 - `src/content/extension_present.js`: `MAIN` world でサイトに拡張の存在を公開。
 
-これらだけの変更ではビルドで内容は変わらない。初回導入では4つのバンドルをビルドし、
+これらだけの変更ではビルドで内容は変わらない。初回導入では5つのバンドルをビルドし、
 ソース変更後は必要なビルドを済ませて Chrome の拡張と対象ページを再読み込みする。
 manifest / entry を変えた場合は、生成物と直接参照ファイルがすべて存在することも確認する。
 
 その他の主な境界:
 
 - `src/content/common.js`: 共通 seek・保存・メモサイドバー・タブ表示制御。
-- `src/content/extensionSync.js`: content 側の保存キューと連携状態。同期実行は background に依頼する。
+- `src/content/extensionSync.js`: content 側の連携状態と保存要求。キューの更新と同期実行は background に依頼する。
 - `src/background/sync.js` / `src/background/tokenRefresh.js`: API 同期とトークン更新。
 - `src/shared/storage.js`: content / background 共用。`window`・`document`・`location` への依存を持ち込まない。
 - `src/api.js`: API / サイト URL。`src/util/services.js`: サービス別の再生 URL。
