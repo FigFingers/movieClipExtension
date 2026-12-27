@@ -12,6 +12,7 @@ import {
   normalizeExtensionTokenExpiry,
 } from './../shared/authValidation.js';
 import { runExclusive } from './authMutex.js';
+import { getAuthGeneration } from './unlink.js';
 import { getOrCreateInstanceIdWhileExclusive } from './instanceId.js';
 import { fetchJsonWithTimeout } from './request.js';
 
@@ -97,6 +98,7 @@ export function checkAndRefreshToken() {
 }
 
 async function performCheckAndRefreshToken() {
+  const authGeneration = getAuthGeneration();
   const stored = await storageGet([
     STORAGE_KEYS.extensionAuthToken,
     STORAGE_KEYS.extensionInstanceId,
@@ -158,6 +160,11 @@ async function performCheckAndRefreshToken() {
     body: JSON.stringify({ extensionInstanceId }),
   });
 
+  // 解除は通信の終了を待たない。古い応答でトークンやバックオフを復活させない。
+  if (authGeneration !== getAuthGeneration()) {
+    return { ok: false, reason: 'superseded' };
+  }
+
   if (!request.ok) {
     console.warn('[extension-sync] token refresh failed; keeping current token', {
       message: request.error?.message,
@@ -177,6 +184,11 @@ async function performCheckAndRefreshToken() {
       console.warn('[extension-sync] malformed token refresh response; keeping current token');
       await recordRefreshFailure(token, response.status);
       return { ok: false, reason: 'invalid_response' };
+    }
+
+    const current = await storageGet([STORAGE_KEYS.extensionAuthToken]);
+    if (authGeneration !== getAuthGeneration() || current[STORAGE_KEYS.extensionAuthToken] !== token) {
+      return { ok: false, reason: 'superseded' };
     }
 
     await storageSet({

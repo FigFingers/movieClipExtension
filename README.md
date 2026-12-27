@@ -3,6 +3,8 @@
 A Chrome extension for recording clips on Netflix and Disney+, replaying clips and
 playlists from the companion site, syncing clip metadata, and reading or posting clip comments.
 
+コーディングエージェント向けの開発・検証・PR 作成手順は [AGENTS.md](AGENTS.md) を参照してください。
+
 ## 🚀 Setup Instructions
 
 ### 1. Install dependencies

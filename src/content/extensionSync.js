@@ -73,14 +73,6 @@ export async function getOrCreateExtensionInstanceId() {
   throw new Error(response?.message || 'Failed to obtain extensionInstanceId');
 }
 
-export async function getExtensionInstanceId() {
-  const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
-  const extensionInstanceId = stored[STORAGE_KEYS.extensionInstanceId];
-  return isValidExtensionInstanceId(extensionInstanceId)
-    ? extensionInstanceId
-    : null;
-}
-
 export async function getExtensionConnectionState() {
   const extensionInstanceId = await getOrCreateExtensionInstanceId();
   const stored = await storageGet([
@@ -188,8 +180,16 @@ export async function handleExtensionLinkWithAuthToken(message) {
 }
 
 export async function handleExtensionUnlinked(message) {
-  return sendRuntimeMessage({
+  // 進行中のトークン交換・更新の結果も捨てられるよう、instanceId の照合と破棄は background が行う。
+  const result = await sendRuntimeMessage({
     type: 'UNLINK_EXTENSION',
     extensionInstanceId: message?.extensionInstanceId,
   });
+  if (!result?.ok) {
+    console.warn('[extension-sync] unlink was not applied', { reason: result?.reason });
+    return result ?? { ok: false };
+  }
+
+  console.log('[extension-sync] cleared auth state after unlink');
+  return result;
 }

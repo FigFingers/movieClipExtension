@@ -4,10 +4,7 @@ import {
 } from './comments.js';
 import { fetchClipList } from './clips.js';
 import { createPlaybackOwnershipManager } from './playbackOwnership.js';
-import {
-  saveExtensionAuthTokenInBackground,
-  unlinkExtensionInBackground,
-} from './authState.js';
+import { saveExtensionAuthTokenInBackground } from './authState.js';
 import {
   PLAYBACK_CLEANUP_RETRY_DELAY_MINUTES,
   runDetachedTask,
@@ -20,6 +17,9 @@ import {
 } from './sync.js';
 import { checkAndRefreshToken } from './tokenRefresh.js';
 import { getOrCreateInstanceId } from './instanceId.js';
+
+import { isSiteSender, registerLinkTokenExchange } from './linkTokenExchange.js';
+import { UNLINK_EXTENSION, unlinkExtension } from './unlink.js';
 
 const DEMO_BASE_URL = 'http://localhost:3000/';
 const WELCOME_VERSION_KEY = 'lastSeenWelcomeVersion';
@@ -83,7 +83,7 @@ function respondToAsyncRequest(promise, sendResponse, reason = 'request_failed')
   return true;
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'ENQUEUE_PENDING_CLIP') {
     return respondToAsyncRequest(
       enqueuePendingClipInBackground(message.clip),
@@ -115,17 +115,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === 'SAVE_EXTENSION_AUTH_TOKEN') {
+    if (!isSiteSender(sender)) {
+      sendResponse({ ok: false, reason: 'forbidden' });
+      return;
+    }
     return respondToAsyncRequest(saveExtensionAuthTokenInBackground({
       extensionInstanceId: message.extensionInstanceId,
       extensionAuthToken: message.extensionAuthToken,
       expiresAt: message.expiresAt,
     }), sendResponse, 'save_auth_failed');
-  }
-
-  if (message?.type === 'UNLINK_EXTENSION') {
-    return respondToAsyncRequest(unlinkExtensionInBackground({
-      extensionInstanceId: message.extensionInstanceId,
-    }), sendResponse, 'unlink_failed');
   }
 
   if (message?.type === 'OPEN_LOGIN_TAB') {
@@ -439,3 +437,18 @@ async function handleSeekMessage(sec, sender) {
 
   return { ok: true };
 }
+
+// サイト画面から受けた linkToken を、background で拡張用トークンに交換する。
+registerLinkTokenExchange();
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== UNLINK_EXTENSION) return;
+
+  return respondToAsyncRequest(
+    isSiteSender(sender)
+      ? unlinkExtension(message)
+      : Promise.resolve({ ok: false, reason: 'forbidden' }),
+    sendResponse,
+    'unlink_failed'
+  );
+});

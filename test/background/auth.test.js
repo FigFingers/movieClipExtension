@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {
-  saveExtensionAuthTokenInBackground,
-  unlinkExtensionInBackground,
-} from '../../src/background/authState.js';
+import { unlinkExtension } from '../../src/background/unlink.js';
+import { saveExtensionAuthTokenInBackground } from '../../src/background/authState.js';
 import {
   enqueuePendingClipInBackground,
   openLoginTab,
@@ -209,7 +207,7 @@ test('background auth save normalizes expiry and clears old refresh backoff', as
   assert.equal(Object.hasOwn(state, 'extensionTokenRefreshBackoff'), false);
 });
 
-test('unlink and re-link operations are applied in mutex call order', async () => {
+test('解除後の再連携は保存し、解除前にキューに入った旧方式の保存は破棄する', async () => {
   const state = {
     extensionInstanceId: INSTANCE_ID,
     extensionAuthToken: 'old-token',
@@ -217,14 +215,11 @@ test('unlink and re-link operations are applied in mutex call order', async () =
   };
 
   await withChromeState(state, {}, async () => {
-    const unlinkFirst = unlinkExtensionInBackground({
-      extensionInstanceId: INSTANCE_ID,
-    });
+    assert.deepEqual(await unlinkExtension({ extensionInstanceId: INSTANCE_ID }), { ok: true });
     const saveSecond = saveExtensionAuthTokenInBackground({
       extensionInstanceId: INSTANCE_ID,
       extensionAuthToken: 'new-token',
     });
-    assert.deepEqual(await unlinkFirst, { ok: true });
     assert.deepEqual(await saveSecond, { ok: true });
     assert.equal(state.extensionAuthToken, 'new-token');
     assert.equal(state.extensionLinked, true);
@@ -233,10 +228,10 @@ test('unlink and re-link operations are applied in mutex call order', async () =
       extensionInstanceId: INSTANCE_ID,
       extensionAuthToken: 'newer-token',
     });
-    const unlinkSecond = unlinkExtensionInBackground({
+    const unlinkSecond = unlinkExtension({
       extensionInstanceId: INSTANCE_ID,
     });
-    assert.deepEqual(await saveFirst, { ok: true });
+    assert.deepEqual(await saveFirst, { ok: false, reason: 'unlinked_during_exchange' });
     assert.deepEqual(await unlinkSecond, { ok: true });
   });
 

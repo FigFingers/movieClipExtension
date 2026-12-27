@@ -1,6 +1,5 @@
 import {
   STORAGE_KEYS,
-  clearExtensionAuthState,
   storageGet,
   storageRemove,
   storageSet,
@@ -10,13 +9,14 @@ import {
   isValidExtensionInstanceId,
   normalizeExtensionTokenExpiry,
 } from './../shared/authValidation.js';
+import { getAuthGeneration } from './unlink.js';
 import { runExclusive } from './authMutex.js';
 
 async function performSaveExtensionAuthToken({
   extensionInstanceId,
   extensionAuthToken,
   expiresAt,
-}) {
+}, authGeneration) {
   const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
   const currentInstanceId = stored[STORAGE_KEYS.extensionInstanceId];
   if (
@@ -33,6 +33,11 @@ async function performSaveExtensionAuthToken({
     return { ok: false, reason: 'invalid_token' };
   }
 
+  // 解除は認証の排他待ちをしないため、キュー投入時と保存直前の世代を照合する。
+  if (authGeneration !== getAuthGeneration()) {
+    return { ok: false, reason: 'unlinked_during_exchange' };
+  }
+
   await storageSet({
     [STORAGE_KEYS.extensionAuthToken]: extensionAuthToken,
     [STORAGE_KEYS.extensionTokenExpiresAt]: normalizeExtensionTokenExpiry(expiresAt),
@@ -47,27 +52,6 @@ async function performSaveExtensionAuthToken({
  * comments, sync, and token refresh. This makes a 401 clear and a re-link
  * operation ordered rather than relying on a non-atomic storage CAS.
  */
-export function saveExtensionAuthTokenInBackground(input) {
-  return runExclusive(() => performSaveExtensionAuthToken(input || {}));
-}
-
-async function performUnlinkExtension({ extensionInstanceId }) {
-  const stored = await storageGet([STORAGE_KEYS.extensionInstanceId]);
-  const currentInstanceId = stored[STORAGE_KEYS.extensionInstanceId];
-  if (
-    !isValidExtensionInstanceId(currentInstanceId)
-    || !isValidExtensionInstanceId(extensionInstanceId)
-    || extensionInstanceId !== currentInstanceId
-  ) {
-    console.warn('[extension-sync] ignored unlink for mismatched extensionInstanceId');
-    return { ok: false, reason: 'instance_mismatch' };
-  }
-
-  await clearExtensionAuthState();
-  console.log('[extension-sync] cleared auth state after unlink');
-  return { ok: true };
-}
-
-export function unlinkExtensionInBackground(input) {
-  return runExclusive(() => performUnlinkExtension(input || {}));
+export function saveExtensionAuthTokenInBackground(input, authGeneration = getAuthGeneration()) {
+  return runExclusive(() => performSaveExtensionAuthToken(input || {}, authGeneration));
 }
