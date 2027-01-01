@@ -39,26 +39,3 @@ export function setCookie(name, value, options = {}) {
   // biome-ignore lint/suspicious/noDocumentCookie: Cookie Store API is unavailable in some supported extension contexts.
   document.cookie = parts.join("; ");
 }
-
-/**
- * @param {string} [cookieString]
- */
-export function parseCookies(cookieString = document.cookie) {
-  const cookies = cookieString.split("; ");
-  const cookieObj = {};
-  for (const cookie of cookies) {
-    if (!cookie) continue;
-    const [key, value] = cookie.split("=");
-    cookieObj[key] = decodeURIComponent(value || "");
-  }
-  return cookieObj;
-}
-
-/**
- * @param {string} name
- * @param {string} [cookieString]
- */
-export function getCookie(name, cookieString) {
-  const cookies = parseCookies(cookieString);
-  return cookies[name];
-}
