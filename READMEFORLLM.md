@@ -188,7 +188,7 @@ Disney+:
 - `selectClip()` は `chrome.storage.local.clip` を書かない
 - しかし Netflix の `init()` は `loadClipFromStorage()` 経由で `chrome.storage.local.clip` を読む
 - repo 内で `clip` を書くのは `src/content/getClipData.js` の `clipSelected` と `SET_CLIP_DATA` だけ
-- さらに `setClipDataOnCookies()` は Netflix / current origin cookie に書く一方、`getClipData.js#getCookies()` は `localhost:3000` cookie を読む
+- さらに `setClipDataOnCookies()` は Netflix / current origin cookie に書く一方、`getClipData.js` の `clipSelected` 処理は `normalizeClipSelectedInput()`（`src/shared/playbackBridgeValidation.js`）経由で `localhost:3000` cookie を読む
 
 したがって、この repo だけを見る限り、
 
@@ -630,7 +630,7 @@ backend は repo 外です。以下は frontend が実際に読んでいる shap
 `setCookie()` は単に `document.cookie = ...` を行うだけです。domain 指定も cross-origin 共有もありません。したがって、
 
 - Netflix で書いた cookie は Netflix origin の cookie
-- `localhost:3000` で `getCookies()` が読む cookie は localhost origin の cookie
+- `localhost:3000` で `parsePlaybackCookies()` が読む cookie は localhost origin の cookie
 
 この 2 つは repo 内コードだけでは共有されません。
 
@@ -780,7 +780,7 @@ clipId
 - `content_netflix.js#setClipDataOnCookies()`
 - `content_disney.js#normalizeClipData()`
 - `content_disney.js#normalizeClipUrl()`
-- `getClipData.js#getCookies()`
+- `shared/playbackBridgeValidation.js#parsePlaybackCookies()`
 
 #### 2. Service 名を変える前
 
